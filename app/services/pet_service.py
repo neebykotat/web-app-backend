@@ -1,11 +1,21 @@
+from datetime import datetime, timezone
 from typing import List, Optional
+from sqlalchemy import func
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
 from sqlalchemy.orm import selectinload
 import models
 import app.schemas as schemas
-from app.exceptions import PetNotFoundError, PetAccessDeniedError, PetRestoreError, TagNotFoundError
+from app.exceptions import (
+    PetNotFoundError,
+    PetAccessDeniedError,
+    PetRestoreError,
+    TagNotFoundError,
+    DraftLimitExceededError,
+    PublishedPetEditError,
+)
 
+MAX_DRAFTS_PER_USER = 10
 
 class PetService:
     def __init__(self, session: AsyncSession):
@@ -28,6 +38,21 @@ class PetService:
     async def get_pets(self, skip: int = 0, limit: int = 10, search: Optional[str] = None,
                        pet_type: Optional[str] = None) -> List[models.Pet]:
         query = select(models.Pet).where(models.Pet.is_active == True)
+        if search:
+            query = query.where(models.Pet.name.contains(search))
+        if pet_type:
+            query = query.where(models.Pet.type == pet_type)
+
+        result = await self.session.execute(query.offset(skip).limit(limit))
+        return list(result.scalars().all())
+
+    async def get_published_pets(self, skip: int = 0, limit: int = 10, search: Optional[str] = None,
+                                 pet_type: Optional[str] = None) -> List[models.Pet]:
+        """Возвращает только опубликованные анкеты питомцев"""
+        query = select(models.Pet).where(
+            models.Pet.is_active == True,
+            models.Pet.status == models.PetStatus.PUBLISHED.value
+        )
         if search:
             query = query.where(models.Pet.name.contains(search))
         if pet_type:
@@ -71,11 +96,46 @@ class PetService:
             raise TagNotFoundError(tag_id)
         return tag.pets
 
+    async def publish_pet(self, pet_id: int, user_id: int, is_admin: bool = False) -> models.Pet:
+        """Публикует анкету питомца и проставляет дату публикации"""
+        result = await self.session.execute(
+            select(models.Pet).where(models.Pet.id == pet_id, models.Pet.is_active == True)
+        )
+        db_pet = result.scalar_one_or_none()
+        if not db_pet:
+            raise PetNotFoundError(pet_id)
+
+        if db_pet.owner_id != user_id and not is_admin:
+            raise PetAccessDeniedError(pet_id, user_id)
+
+        db_pet.status = models.PetStatus.PUBLISHED.value
+        db_pet.published_at = datetime.now(timezone.utc)
+
+        await self.session.commit()
+        await self.session.refresh(db_pet)
+        return db_pet
+
     async def create_pet(self, pet_data: schemas.PetCreate, owner_id: int) -> models.Pet:
+        """Проверка лимита черновиков (не более 10 активных черновиков у пользователя)"""
+        drafts_count_result = await self.session.execute(
+            select(func.count(models.Pet.id)).where(
+                models.Pet.owner_id == owner_id,
+                models.Pet.is_active == True,
+                models.Pet.status == models.PetStatus.DRAFT.value,
+            )
+        )
+        drafts_count = drafts_count_result.scalar_one()
+        if drafts_count >= MAX_DRAFTS_PER_USER:
+            raise DraftLimitExceededError(MAX_DRAFTS_PER_USER)
+
         data_dict = pet_data.model_dump()
         tag_names = data_dict.pop("tags", [])
 
-        db_pet = models.Pet(**data_dict, owner_id=owner_id)
+        db_pet = models.Pet(
+            **data_dict,
+            owner_id=owner_id,
+            status=models.PetStatus.DRAFT.value,
+        )
 
         if tag_names:
             db_pet.tags = await self._get_or_create_tags(tag_names)
@@ -95,6 +155,9 @@ class PetService:
         if db_pet.owner_id != user_id and not is_admin:
             raise PetAccessDeniedError(pet_id, user_id)
 
+        if db_pet.status == models.PetStatus.PUBLISHED.value:
+            raise PublishedPetEditError(pet_id)
+
         for key, value in pet_data.model_dump().items():
             setattr(db_pet, key, value)
 
@@ -111,6 +174,9 @@ class PetService:
 
         if db_pet.owner_id != user_id and not is_admin:
             raise PetAccessDeniedError(pet_id, user_id)
+
+        if db_pet.status == models.PetStatus.PUBLISHED.value:
+            raise PublishedPetEditError(pet_id)
 
         update_fields = pet_data.model_dump(exclude_unset=True)
         tag_names = update_fields.pop("tags", None)

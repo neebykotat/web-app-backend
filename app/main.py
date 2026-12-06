@@ -14,7 +14,14 @@ from jose import jwt, JWTError
 from database import get_db
 import app.schemas as schemas
 from app.services import get_pet_service
-from app.exceptions import PetNotFoundError, PetAccessDeniedError, PetRestoreError, TagNotFoundError
+from app.exceptions import (
+    PetNotFoundError,
+    PetAccessDeniedError,
+    PetRestoreError,
+    TagNotFoundError,
+    DraftLimitExceededError,
+    PublishedPetEditError,
+)
 from app.auth import hash_password, SECRET_KEY, ALGORITHM, verify_password, create_access_token, create_refresh_token, ACCESS_TOKEN_EXPIRE_MINUTES
 from models import User
 
@@ -147,6 +154,17 @@ async def read_pets(
 ):
     return await service.get_pets(skip=skip, limit=limit, search=search, pet_type=pet_type)
 
+@app.get("/pets/published", response_model=List[schemas.PetResponse], tags=["Pets"])
+async def read_published_pets(
+        skip: int = 0,
+        limit: int = 10,
+        search: str | None = None,
+        pet_type: str | None = None,
+        service=Depends(pet_service_factory)
+):
+    """Получение только опубликованных анкет питомцев"""
+    return await service.get_published_pets(skip=skip, limit=limit, search=search, pet_type=pet_type)
+
 @app.get("/pets/{pet_id}", response_model=schemas.PetResponse, tags=["Pets"])
 async def read_pet(pet_id: int, service=Depends(pet_service_factory)):
     try:
@@ -159,7 +177,25 @@ async def create_pet(
         pet: schemas.PetCreate,
         current_user: User = Depends(get_current_user),
         service=Depends(pet_service_factory)):
-    return await service.create_pet(pet, owner_id=current_user.id)
+    try:
+        return await service.create_pet(pet, owner_id=current_user.id)
+    except DraftLimitExceededError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=e.message)
+
+@app.patch("/pets/{pet_id}/publish", response_model=schemas.PetResponse, tags=["Pets"])
+async def publish_pet(
+        pet_id: int,
+        current_user: User = Depends(get_current_user),
+        service=Depends(pet_service_factory)
+):
+    """Публикация анкеты питомца (перевод из черновика в опубликовано и установка published_at)"""
+    try:
+        is_admin = getattr(current_user, "is_admin", False)
+        return await service.publish_pet(pet_id, user_id=current_user.id, is_admin=is_admin)
+    except PetNotFoundError as e:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=e.message)
+    except PetAccessDeniedError as e:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=e.message)
 
 # ПРАКТИЧЕСКАЯ №5 (ПЕРЕРАБОТАНА НА СЕРВИСЫ)
 @app.put("/pets/{pet_id}", response_model=schemas.PetResponse, tags=["Pets"])
@@ -174,7 +210,7 @@ async def update_pet(
         return await service.update_pet(pet_id, pet_data, user_id=current_user.id, is_admin=is_admin)
     except PetNotFoundError as e:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=e.message)
-    except PetAccessDeniedError as e:
+    except (PetAccessDeniedError, PublishedPetEditError) as e:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=e.message)
 
 @app.patch("/pets/{pet_id}", response_model=schemas.PetResponse, tags=["Pets"])
@@ -189,7 +225,7 @@ async def partial_update_pet(
         return await service.partial_update_pet(pet_id, pet_data, user_id=current_user.id, is_admin=is_admin)
     except PetNotFoundError as e:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=e.message)
-    except PetAccessDeniedError as e:
+    except (PetAccessDeniedError, PublishedPetEditError) as e:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=e.message)
 
 @app.delete("/pets/{pet_id}", status_code=status.HTTP_204_NO_CONTENT, tags=["Pets"])

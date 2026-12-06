@@ -30,3 +30,16 @@ class TagNotFoundError(DomainException):
     def __init__(self, tag_id: int):
         self.tag_id = tag_id
         self.message = f"Тег с ID {tag_id} не найден."
+
+class DraftLimitExceededError(Exception):
+    """Лимит 10 черновиков"""
+    def __init__(self, limit: int = 10):
+        self.message = f"Превышен лимит черновиков: нельзя создать более {limit} неопубликованных анкет."
+        super().__init__(self.message)
+
+
+class PublishedPetEditError(Exception):
+    """Запрет редактирования опубликованной анкеты"""
+    def __init__(self, pet_id: int):
+        self.message = f"Редактирование опубликованной анкеты питомца (ID {pet_id}) запрещено."
+        super().__init__(self.message)

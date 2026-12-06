@@ -1,6 +1,8 @@
 import re
-from pydantic import BaseModel, ConfigDict, EmailStr, Field, model_validator
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, model_validator, field_validator
 from typing import Optional, List
+from datetime import datetime
+from models import PetStatus
 
 #Схемы тегов
 class TagBase(BaseModel):
@@ -16,6 +18,17 @@ class TagResponse(TagBase):
 
     model_config = ConfigDict(from_attributes=True)
 
+FORBIDDEN_WORDS = {"спам", "реклама", "дурак", "мат", "плохоеслово"}
+
+def check_forbidden_words(value: Optional[str]) -> Optional[str]:
+    if value is None:
+        return value
+    lower_val = value.lower()
+    for word in FORBIDDEN_WORDS:
+        if word in lower_val:
+            raise ValueError(f"Текст содержит запрещённое слово: '{word}'")
+    return value
+
 #Схемы питомцев
 class PetBase(BaseModel):
     name: str
@@ -24,15 +37,25 @@ class PetBase(BaseModel):
     age: int
     description: Optional[str] = None
 
+    @field_validator("name")
+    @classmethod
+    def validate_name_profanity(cls, v: str) -> str:
+        return check_forbidden_words(v)
+
+
 class PetCreate(PetBase):
     tags: Optional[List[str]] = []
+
 
 class PetResponse(PetBase):
     id: int
     owner_id: int
+    status: PetStatus
+    published_at: Optional[datetime] = None
     tags: List[TagResponse] = []
 
     model_config = ConfigDict(from_attributes=True)
+
 
 class PetUpdate(BaseModel):
     name: str
@@ -41,6 +64,12 @@ class PetUpdate(BaseModel):
     age: int
     description: Optional[str] = None
 
+    @field_validator("name")
+    @classmethod
+    def validate_name_profanity(cls, v: str) -> str:
+        return check_forbidden_words(v)
+
+
 class PetPartialUpdate(BaseModel):
     name: Optional[str] = None
     type: Optional[str] = None
@@ -48,6 +77,11 @@ class PetPartialUpdate(BaseModel):
     age: Optional[int] = None
     description: Optional[str] = None
     tags: Optional[List[str]] = None
+
+    @field_validator("name")
+    @classmethod
+    def validate_name_profanity(cls, v: Optional[str]) -> Optional[str]:
+        return check_forbidden_words(v)
 
 # Схемы пользователей
 class UserCreate(BaseModel):
