@@ -2,7 +2,7 @@ import re
 from pydantic import BaseModel, ConfigDict, EmailStr, Field, model_validator, field_validator
 from typing import Optional, List
 from datetime import datetime
-from models import PetStatus
+from models import PetStatus, UserRole
 
 #Схемы тегов
 class TagBase(BaseModel):
@@ -115,6 +115,7 @@ class UserResponse(BaseModel):
     full_name: str
     phone: Optional[str] = None
     is_sitter: bool
+    role: UserRole
 
     model_config = ConfigDict(from_attributes=True)
 
@@ -122,3 +123,14 @@ class Token(BaseModel):
     access_token: str
     token_type: str
     refresh_token: str
+
+class UserRoleUpdate(BaseModel):
+    role: UserRole
+
+class AdminStatsResponse(BaseModel):
+    total_users: int
+    users_by_role: dict[str, int]
+    total_pets: int
+    draft_pets: int
+    published_pets: int
+    total_tags: int

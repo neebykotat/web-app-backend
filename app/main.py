@@ -7,6 +7,7 @@ from dotenv import load_dotenv
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
+from sqlalchemy import func
 from typing import List
 from datetime import timedelta
 from jose import jwt, JWTError
@@ -21,9 +22,10 @@ from app.exceptions import (
     TagNotFoundError,
     DraftLimitExceededError,
     PublishedPetEditError,
+    PublishedPetDeleteError,
 )
 from app.auth import hash_password, SECRET_KEY, ALGORITHM, verify_password, create_access_token, create_refresh_token, ACCESS_TOKEN_EXPIRE_MINUTES
-from models import User
+from models import User, Pet, Tag, UserRole
 
 load_dotenv()
 
@@ -67,6 +69,7 @@ async def get_current_user(token: str = Depends(oauth2_scheme), db: AsyncSession
     try:
         payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
         username: str = payload.get("sub")
+        token_role: str | None = payload.get("role")
         if username is None:
             raise credentials_exception
     except JWTError:
@@ -76,7 +79,21 @@ async def get_current_user(token: str = Depends(oauth2_scheme), db: AsyncSession
     user = result.scalars().first()
     if user is None:
         raise credentials_exception
+
+    if token_role:
+        user.role = token_role
     return user
+
+def require_role(*allowed_roles: str):
+    """Фабрика зависимостей для проверки роли пользователя"""
+    async def role_checker(current_user: User = Depends(get_current_user)) -> User:
+        if current_user.role not in allowed_roles:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=f"Недостаточно прав. Требуется одна из ролей: {', '.join(allowed_roles)}"
+            )
+        return current_user
+    return role_checker
 
 async def get_current_sitter(current_user: User = Depends(get_current_user)) -> User:
     if not current_user.is_sitter:
@@ -236,24 +253,22 @@ async def delete_pet(
         service=Depends(pet_service_factory)
 ):
     try:
-        is_admin = getattr(current_user, "is_admin", False)
-        await service.delete_pet(pet_id, user_id=current_user.id, is_admin=is_admin)
+        await service.delete_pet(pet_id, user_id=current_user.id, role=current_user.role)
         background_tasks.add_task(log_deletion_activity, pet_id)
         return None
     except PetNotFoundError as e:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=e.message)
-    except PetAccessDeniedError as e:
+    except (PetAccessDeniedError, PublishedPetDeleteError) as e:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=e.message)
 
 @app.post("/pets/{pet_id}/restore", response_model=schemas.PetResponse, tags=["Pets"])
 async def restore_pet(
         pet_id: int,
-        current_user: User = Depends(get_current_user),
+        current_user: User = Depends(require_role(UserRole.ADMIN.value)),
         service=Depends(pet_service_factory)
 ):
     try:
-        is_admin = getattr(current_user, "is_admin", False)
-        return await service.restore_pet(pet_id, is_admin=is_admin)
+        return await service.restore_pet(pet_id, role=current_user.role)
     except PetAccessDeniedError:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
@@ -339,7 +354,7 @@ async def login_for_access_token(form_data: OAuth2PasswordRequestForm = Depends(
 
     access_token_expires = timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES)
     access_token = create_access_token(
-        data={"sub": user.username, "is_sitter": user.is_sitter},
+        data={"sub": user.username, "role": user.role, "is_sitter": user.is_sitter},
         expires_delta=access_token_expires
     )
     refresh_token = create_refresh_token(data={"sub": user.username})
@@ -385,7 +400,7 @@ async def refresh_access_token(body: RefreshRequest, db: AsyncSession = Depends(
 
     access_token_expires = timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES)
     access_token = create_access_token(
-        data={"sub": user.username, "is_sitter": user.is_sitter},
+        data={"sub": user.username, "role": user.role, "is_sitter": user.is_sitter},
         expires_delta=access_token_expires
     )
 
@@ -393,4 +408,59 @@ async def refresh_access_token(body: RefreshRequest, db: AsyncSession = Depends(
         "access_token": access_token,
         "refresh_token": body.refresh_token,
         "token_type": "bearer"
+    }
+
+
+# ПРАКТИЧЕСКАЯ №13: РОЛИ И ПРАВА ДОСТУПА
+
+@app.get("/users/", response_model=List[schemas.UserResponse], tags=["Admin"], dependencies=[Depends(require_role(UserRole.ADMIN.value))])
+async def get_all_users(db: AsyncSession = Depends(get_db)):
+    """Просмотр всех пользователей (только для администраторов)"""
+    result = await db.execute(select(User).order_by(User.id))
+    return list(result.scalars().all())
+
+@app.patch("/users/{user_id}/role", response_model=schemas.UserResponse, tags=["Admin"], dependencies=[Depends(require_role(UserRole.ADMIN.value))])
+async def update_user_role(
+        user_id: int,
+        role_data: schemas.UserRoleUpdate,
+        db: AsyncSession = Depends(get_db),
+):
+    """Изменение роли пользователя (для админов)"""
+    result = await db.execute(select(User).where(User.id == user_id))
+    target_user = result.scalar_one_or_none()
+    if not target_user:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Пользователь с ID {user_id} не найден."
+        )
+
+    target_user.role = role_data.role.value
+    await db.commit()
+    await db.refresh(target_user)
+    return target_user
+
+@app.get("/admin/stats", response_model=schemas.AdminStatsResponse, tags=["Admin"], dependencies=[Depends(require_role(UserRole.ADMIN.value))])
+async def get_admin_stats(db: AsyncSession = Depends(get_db)):
+    """Получение статистики системы (только для админов)"""
+    total_users = (await db.execute(select(func.count(User.id)))).scalar_one()
+
+    roles_result = await db.execute(select(User.role, func.count(User.id)).group_by(User.role))
+    users_by_role = {role: count for role, count in roles_result.all()}
+
+    total_pets = (await db.execute(select(func.count(Pet.id)).where(Pet.is_active == True))).scalar_one()
+    draft_pets = (await db.execute(
+        select(func.count(Pet.id)).where(Pet.is_active == True, Pet.status == "draft")
+    )).scalar_one()
+    published_pets = (await db.execute(
+        select(func.count(Pet.id)).where(Pet.is_active == True, Pet.status == "published")
+    )).scalar_one()
+    total_tags = (await db.execute(select(func.count(Tag.id)))).scalar_one()
+
+    return {
+        "total_users": total_users,
+        "users_by_role": users_by_role,
+        "total_pets": total_pets,
+        "draft_pets": draft_pets,
+        "published_pets": published_pets,
+        "total_tags": total_tags,
     }

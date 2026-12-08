@@ -43,3 +43,9 @@ class PublishedPetEditError(Exception):
     def __init__(self, pet_id: int):
         self.message = f"Редактирование опубликованной анкеты питомца (ID {pet_id}) запрещено."
         super().__init__(self.message)
+
+class PublishedPetDeleteError(DomainException):
+    """Запрет обычному пользователю на удаление своей анкеты после её публикации"""
+    def __init__(self, pet_id: int):
+        self.pet_id = pet_id
+        self.message = f"Обычный пользователь не может удалить опубликованную анкету (ID {pet_id}). Обратитесь к модератору или администратору."

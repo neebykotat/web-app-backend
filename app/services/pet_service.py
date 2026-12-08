@@ -13,6 +13,7 @@ from app.exceptions import (
     TagNotFoundError,
     DraftLimitExceededError,
     PublishedPetEditError,
+    PublishedPetDeleteError,
 )
 
 MAX_DRAFTS_PER_USER = 10
@@ -191,7 +192,7 @@ class PetService:
         await self.session.refresh(db_pet)
         return db_pet
 
-    async def delete_pet(self, pet_id: int, user_id: int, is_admin: bool = False) -> None:
+    async def delete_pet(self, pet_id: int, user_id: int, role: str = "user") -> None:
         result = await self.session.execute(
             select(models.Pet).where(models.Pet.id == pet_id, models.Pet.is_active == True)
         )
@@ -199,14 +200,19 @@ class PetService:
         if not db_pet:
             raise PetNotFoundError(pet_id)
 
-        if db_pet.owner_id != user_id and not is_admin:
+        is_staff = role in (models.UserRole.MODERATOR.value, models.UserRole.ADMIN.value)
+
+        if db_pet.owner_id != user_id and not is_staff:
             raise PetAccessDeniedError(pet_id, user_id)
+
+        if not is_staff and db_pet.status == models.PetStatus.PUBLISHED.value:
+            raise PublishedPetDeleteError(pet_id)
 
         db_pet.is_active = False
         await self.session.commit()
 
-    async def restore_pet(self, pet_id: int, is_admin: bool = False) -> models.Pet:
-        if not is_admin:
+    async def restore_pet(self, pet_id: int, role: str = "user") -> models.Pet:
+        if role != models.UserRole.ADMIN.value:
             raise PetAccessDeniedError(pet_id, user_id=0)
 
         result = await self.session.execute(
