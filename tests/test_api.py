@@ -169,17 +169,29 @@ async def test_pagination_and_filtering(client: AsyncClient, auth_headers: dict)
     for pet in pets_to_create:
         await client.post("/pets/", json=pet, headers=auth_headers)
 
-    page_resp = await client.get("/pets/?skip=1&limit=2")
+    page_resp = await client.get("/pets/?page=1&size=2")
     assert page_resp.status_code == 200
-    assert len(page_resp.json()) == 2
+    page_data = page_resp.json()
+    assert "items" in page_data
+    assert "total" in page_data
+    assert "page" in page_data
+    assert "size" in page_data
+    assert "pages" in page_data
+    assert page_data["page"] == 1
+    assert page_data["size"] == 2
+    assert len(page_data["items"]) == 2
+    assert page_data["total"] >= 3
 
     filter_type_resp = await client.get("/pets/?pet_type=Кошка")
     assert filter_type_resp.status_code == 200
-    assert all(p["type"] == "Кошка" for p in filter_type_resp.json())
+    filter_data = filter_type_resp.json()
+    assert len(filter_data["items"]) >= 1
+    assert all(p["type"] == "Кошка" for p in filter_data["items"])
 
     search_resp = await client.get("/pets/?search=Альфа")
     assert search_resp.status_code == 200
-    assert any(p["name"] == "Альфа" for p in search_resp.json())
+    search_data = search_resp.json()
+    assert any(p["name"] == "Альфа" for p in search_data["items"])
 
 
 @pytest.mark.anyio

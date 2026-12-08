@@ -47,14 +47,41 @@ class PetCreate(PetBase):
     tags: Optional[List[str]] = []
 
 
+class PetOwnerBrief(BaseModel):
+    id: int
+    username: str
+    full_name: str
+
+    model_config = ConfigDict(from_attributes=True)
+
+
 class PetResponse(PetBase):
     id: int
     owner_id: int
+    owner: Optional[PetOwnerBrief] = None
     status: PetStatus
+    created_at: Optional[datetime] = None
     published_at: Optional[datetime] = None
     tags: List[TagResponse] = []
 
     model_config = ConfigDict(from_attributes=True)
+
+
+class PaginatedPetResponse(BaseModel):
+    items: List[PetResponse]
+    total: int
+    page: int
+    size: int
+    pages: int
+    has_next: bool
+    has_prev: bool
+
+
+class CursorPaginatedPetResponse(BaseModel):
+    items: List[PetResponse]
+    next_cursor: Optional[int] = None
+    has_more: bool
+    size: int
 
 
 class PetUpdate(BaseModel):

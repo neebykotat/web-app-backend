@@ -1,6 +1,6 @@
 import os
 import logging
-from fastapi import FastAPI, Depends, HTTPException, status, BackgroundTasks
+from fastapi import FastAPI, Depends, HTTPException, status, BackgroundTasks, Query
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.security import OAuth2PasswordBearer, OAuth2PasswordRequestForm
 from dotenv import load_dotenv
@@ -8,8 +8,8 @@ from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
 from sqlalchemy import func
-from typing import List
-from datetime import timedelta
+from typing import List, Literal
+from datetime import timedelta, datetime
 from jose import jwt, JWTError
 
 from database import get_db
@@ -161,15 +161,52 @@ def create_item(item: Item):
     }
 
 #ПРАКТИЧЕСКАЯ №4 (ПЕРЕРАБОТАНА НА СЕРВИСЫ)
-@app.get("/pets/", response_model=List[schemas.PetResponse], tags=["Pets"])
+@app.get("/pets/", response_model=schemas.PaginatedPetResponse, tags=["Pets"])
 async def read_pets(
-        skip: int = 0,
-        limit: int = 10,
-        search: str | None = None,
-        pet_type: str | None = None,
+        page: int = Query(1, ge=1, description="Номер страницы (начиная с 1)"),
+        size: int = Query(10, ge=1, le=100, description="Размер страницы"),
+        search: str | None = Query(None, description="Поиск по названию и описанию"),
+        pet_type: str | None = Query(None, description="Фильтр по виду питомца"),
+        owner_id: int | None = Query(None, description="Фильтр по ID владельца"),
+        status: str | None = Query(None, description="Фильтр по статусу (draft / published)"),
+        created_from: datetime | None = Query(None, description="Начало периода создания (ISO datetime)"),
+        created_to: datetime | None = Query(None, description="Конец периода создания (ISO datetime)"),
+        sort_by: Literal["created_at", "name"] = Query("created_at", description="Поле сортировки"),
+        order: Literal["asc", "desc"] = Query("desc", description="Направление сортировки"),
         service=Depends(pet_service_factory)
 ):
-    return await service.get_pets(skip=skip, limit=limit, search=search, pet_type=pet_type)
+    return await service.get_pets(
+        page=page,
+        size=size,
+        search=search,
+        pet_type=pet_type,
+        owner_id=owner_id,
+        status=status,
+        created_from=created_from,
+        created_to=created_to,
+        sort_by=sort_by,
+        order=order,
+    )
+
+
+@app.get("/pets/cursor", response_model=schemas.CursorPaginatedPetResponse, tags=["Pets"])
+async def read_pets_cursor(
+        cursor: int | None = Query(None, description="Курсор (ID последнего элемента предыдущей страницы)"),
+        size: int = Query(10, ge=1, le=100, description="Размер страницы"),
+        owner_id: int | None = Query(None, description="Фильтр по ID владельца"),
+        status: str | None = Query(None, description="Фильтр по статусу (draft / published)"),
+        search: str | None = Query(None, description="Поиск по названию и описанию"),
+        service=Depends(pet_service_factory)
+):
+    """Cursor-based пагинация списка питомцев по убыванию ID"""
+    return await service.get_pets_cursor(
+        cursor=cursor,
+        size=size,
+        owner_id=owner_id,
+        status=status,
+        search=search,
+    )
+
 
 @app.get("/pets/published", response_model=List[schemas.PetResponse], tags=["Pets"])
 async def read_published_pets(
