@@ -1,13 +1,16 @@
 import os
 import logging
-from fastapi import FastAPI, Depends, HTTPException, status, BackgroundTasks, Query
+import asyncio
+from contextlib import asynccontextmanager, suppress
+from fastapi import FastAPI, Depends, HTTPException, status, BackgroundTasks, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.security import OAuth2PasswordBearer, OAuth2PasswordRequestForm
+from fastapi.responses import Response
 from dotenv import load_dotenv
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
-from sqlalchemy import func
+from sqlalchemy import func, update
 from typing import List, Literal
 from datetime import timedelta, datetime
 from jose import jwt, JWTError
@@ -25,14 +28,28 @@ from app.exceptions import (
     PublishedPetDeleteError,
 )
 from app.auth import hash_password, SECRET_KEY, ALGORITHM, verify_password, create_access_token, create_refresh_token, ACCESS_TOKEN_EXPIRE_MINUTES
-from models import User, Pet, Tag, UserRole
+from app import background_tasks as tasks
+from models import User, Pet, Tag, UserRole, Article, ArticleComment
 
 load_dotenv()
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    cleanup_task = asyncio.create_task(tasks.run_daily_cleanup())
+
+    try:
+        yield
+    finally:
+        cleanup_task.cancel()
+
+        with suppress(asyncio.CancelledError):
+            await cleanup_task
 
 app = FastAPI(
     title=os.getenv("APP_NAME", "FluffyHost API"),
     description="Автоматизированная веб-платформа индивидуальной передержки домашних животных на основе услуг догситтеров",
-    version="0.2.0"
+    version="0.2.0",
+    lifespan=lifespan
 )
 
 raw_origins = os.getenv(
@@ -340,18 +357,32 @@ async def read_tag_pets(tag_id: int, service=Depends(pet_service_factory)):
 
 
 # ПРАКТИЧЕСКАЯ №7
-@app.post("/api/v1/auth/register", response_model=schemas.UserResponse, status_code=status.HTTP_201_CREATED,
-          tags=["Auth"])
-async def register_user(user_data: schemas.UserCreate, db: AsyncSession = Depends(get_db)):
-    """Регистрация нового пользователя (клиента или ситтера в рамках гибридного аккаунта)"""
-    existing_username = await db.execute(select(User).where(User.username == user_data.username))
+@app.post(
+    "/api/v1/auth/register",
+    response_model=schemas.UserResponse,
+    status_code=status.HTTP_201_CREATED,
+    tags=["Auth"]
+)
+async def register_user(
+        user_data: schemas.UserCreate,
+        background_tasks: BackgroundTasks,
+        db: AsyncSession = Depends(get_db)
+):
+    """Регистрация пользователя и отправка приветственного письма."""
+    existing_username = await db.execute(
+        select(User).where(User.username == user_data.username)
+    )
+
     if existing_username.scalars().first():
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Пользователь с таким логином уже существует."
         )
 
-    existing_email = await db.execute(select(User).where(User.email == user_data.email))
+    existing_email = await db.execute(
+        select(User).where(User.email == user_data.email)
+    )
+
     if existing_email.scalars().first():
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -372,6 +403,11 @@ async def register_user(user_data: schemas.UserCreate, db: AsyncSession = Depend
     db.add(new_user)
     await db.commit()
     await db.refresh(new_user)
+
+    background_tasks.add_task(
+        tasks.send_welcome_email,
+        new_user.email
+    )
 
     return new_user
 
@@ -501,3 +537,193 @@ async def get_admin_stats(db: AsyncSession = Depends(get_db)):
         "published_pets": published_pets,
         "total_tags": total_tags,
     }
+
+# ПРАКТИЧЕСКАЯ №15: ФОНОВЫЕ ЗАДАЧИ
+
+@app.post(
+    "/articles/",
+    response_model=schemas.ArticleResponse,
+    status_code=status.HTTP_201_CREATED,
+    tags=["Articles"]
+)
+async def create_article(
+        article_data: schemas.ArticleCreate,
+        current_user: User = Depends(get_current_user),
+        db: AsyncSession = Depends(get_db)
+):
+    """Создание статьи"""
+    article = Article(
+        title=article_data.title,
+        content=article_data.content,
+        author_id=current_user.id
+    )
+
+    db.add(article)
+    await db.commit()
+    await db.refresh(article)
+
+    return article
+
+
+@app.get(
+    "/articles/{article_id}",
+    response_model=schemas.ArticleResponse,
+    tags=["Articles"]
+)
+async def read_article(
+        article_id: int,
+        db: AsyncSession = Depends(get_db)
+):
+    """Получение статьи с увеличением счётчика просмотров"""
+    result = await db.execute(
+        update(Article)
+        .where(Article.id == article_id)
+        .values(views=Article.views + 1)
+        .returning(Article)
+    )
+
+    article = result.scalar_one_or_none()
+
+    if article is None:
+        raise HTTPException(
+            status_code=404,
+            detail="Статья не найдена."
+        )
+
+    await db.commit()
+
+    return article
+
+
+@app.post(
+    "/articles/{article_id}/report",
+    response_model=schemas.ReportTaskResponse,
+    status_code=status.HTTP_202_ACCEPTED,
+    tags=["Reports"]
+)
+async def create_article_report(
+        article_id: int,
+        background_tasks: BackgroundTasks,
+        db: AsyncSession = Depends(get_db)
+):
+    """Запуск фоновой генерации отчёта"""
+    article = await db.get(Article, article_id)
+
+    if article is None:
+        raise HTTPException(
+            status_code=404,
+            detail="Статья не найдена."
+        )
+
+    task_id = tasks.create_report_task()
+
+    background_tasks.add_task(
+        tasks.generate_report,
+        article.id,
+        task_id,
+        article.views
+    )
+
+    return {
+        "task_id": task_id,
+        "status": "pending"
+    }
+
+
+@app.get(
+    "/report/{task_id}/status",
+    response_model=schemas.ReportTaskResponse,
+    tags=["Reports"]
+)
+def read_report_status(task_id: str, request: Request):
+    """Проверка статуса генерации отчёта"""
+    task_status = tasks.get_report_status(task_id)
+
+    if task_status is None:
+        raise HTTPException(
+            status_code=404,
+            detail="Задача не найдена."
+        )
+
+    report_url = None
+
+    if task_status == "completed":
+        report_url = str(
+            request.url_for("download_report", task_id=task_id)
+        )
+
+    return {
+        "task_id": task_id,
+        "status": task_status,
+        "report_url": report_url
+    }
+
+
+@app.get(
+    "/report/{task_id}/download",
+    tags=["Reports"]
+)
+def download_report(task_id: str):
+    """Скачивание готового отчёта"""
+    content = tasks.read_report(task_id)
+
+    if content is None:
+        raise HTTPException(
+            status_code=404,
+            detail="Отчёт ещё не готов или был удалён."
+        )
+
+    return Response(
+        content=content,
+        media_type="text/plain",
+        headers={
+            "Content-Disposition":
+                f'attachment; filename="report_{task_id}.txt"'
+        }
+    )
+
+
+# САМОСТОЯТЕЛЬНАЯ №15
+
+@app.post(
+    "/articles/{article_id}/comments",
+    response_model=schemas.ArticleCommentResponse,
+    status_code=status.HTTP_201_CREATED,
+    tags=["Articles"]
+)
+async def create_article_comment(
+        article_id: int,
+        comment_data: schemas.ArticleCommentCreate,
+        background_tasks: BackgroundTasks,
+        current_user: User = Depends(get_current_user),
+        db: AsyncSession = Depends(get_db)
+):
+    """Создание комментария и уведомление автора статьи"""
+    article = await db.get(Article, article_id)
+
+    if article is None:
+        raise HTTPException(
+            status_code=404,
+            detail="Статья не найдена."
+        )
+
+    author = await db.get(User, article.author_id)
+
+    comment = ArticleComment(
+        article_id=article.id,
+        author_id=current_user.id,
+        text=comment_data.text
+    )
+
+    db.add(comment)
+    await db.commit()
+    await db.refresh(comment)
+
+    if author is not None and author.id != current_user.id:
+        background_tasks.add_task(
+            tasks.send_comment_notification,
+            author.email,
+            article.id
+        )
+
+    return comment

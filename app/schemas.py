@@ -1,6 +1,6 @@
 import re
 from pydantic import BaseModel, ConfigDict, EmailStr, Field, model_validator, field_validator
-from typing import Optional, List
+from typing import Optional, List, Literal
 from datetime import datetime
 from models import PetStatus, UserRole
 
@@ -161,3 +161,36 @@ class AdminStatsResponse(BaseModel):
     draft_pets: int
     published_pets: int
     total_tags: int
+
+
+# ПРАКТИЧЕСКАЯ №15
+
+class ArticleCreate(BaseModel):
+    title: str = Field(..., min_length=1, max_length=255)
+    content: str = Field(..., min_length=1)
+
+
+class ArticleResponse(ArticleCreate):
+    id: int
+    author_id: int
+    views: int
+
+    model_config = ConfigDict(from_attributes=True)
+
+
+class ArticleCommentCreate(BaseModel):
+    text: str = Field(..., min_length=1, max_length=2000)
+
+
+class ArticleCommentResponse(ArticleCommentCreate):
+    id: int
+    article_id: int
+    author_id: int
+
+    model_config = ConfigDict(from_attributes=True)
+
+
+class ReportTaskResponse(BaseModel):
+    task_id: str
+    status: Literal["pending", "processing", "completed", "failed"]
+    report_url: Optional[str] = None
