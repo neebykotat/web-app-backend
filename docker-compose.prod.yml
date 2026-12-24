@@ -36,7 +36,6 @@ services:
     environment:
       DB_HOST: db
       DB_PORT: 5432
-    command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "2"]
     deploy:
       resources:
         limits:
@@ -48,6 +47,9 @@ services:
       timeout: 5s
       retries: 3
       start_period: 15s
+    volumes:
+      - reports_data_prod:/app/reports
 
 volumes:
   postgres_data_prod:
+  reports_data_prod:

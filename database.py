@@ -22,7 +22,7 @@ DATABASE_URL = URL.create(
 )
 
 SYNC_DATABASE_URL = URL.create(
-    drivername="postgresql",
+    drivername="postgresql+psycopg2",
     username=DB_USER,
     password=DB_PASSWORD,
     host=DB_HOST,
@@ -30,7 +30,7 @@ SYNC_DATABASE_URL = URL.create(
     database=DB_NAME
 )
 
-engine = create_async_engine(DATABASE_URL, echo=True)
+engine = create_async_engine(DATABASE_URL)
 AsyncSessionLocal = sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
 
 Base = declarative_base()

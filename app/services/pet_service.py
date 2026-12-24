@@ -255,7 +255,7 @@ class PetService:
         tag = result.unique().scalar_one_or_none()
         if not tag:
             raise TagNotFoundError(tag_id)
-        return tag.pets
+        return [pet for pet in tag.pets if pet.is_active]
 
     async def publish_pet(self, pet_id: int, user_id: int, is_admin: bool = False) -> models.Pet:
         """Публикует анкету питомца и проставляет дату публикации"""

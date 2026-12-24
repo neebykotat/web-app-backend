@@ -1,54 +1,73 @@
 import asyncio
-from datetime import datetime, timedelta
+import logging
+import os
+
+from sqlalchemy import select
+
+from app.auth import hash_password
 from database import AsyncSessionLocal
-from models import User, Pet, Booking
+from models import Article, Pet, PetStatus, User, UserRole
+
+logger = logging.getLogger(__name__)
 
 
 async def seed():
-    print("Начинаем наполнение базы данных тестовыми записями...")
+    password = os.getenv("DEMO_PASSWORD", "")
+    if not 12 <= len(password.encode("utf-8")) <= 72:
+        raise SystemExit("Задайте DEMO_PASSWORD длиной от 12 до 72 байт.")
 
-    async with AsyncSessionLocal() as session:
-        async with session.begin():
-            owner = User(
-                email="owner@example.com",
-                hashed_password="password_hash_123",
-                full_name="Иван Иванов",
-                phone="+79991112233",
-                is_sitter=False
+    demo_users = (
+        ("demo_owner", "Демо-владелец", UserRole.USER),
+        ("demo_reader", "Демо-читатель", UserRole.USER),
+        ("demo_admin", "Демо-администратор", UserRole.ADMIN),
+    )
+
+    async with AsyncSessionLocal.begin() as session:
+        users = {}
+
+        for username, full_name, role in demo_users:
+            user = await session.scalar(select(User).where(User.username == username))
+            if user is None:
+                user = User(
+                    username=username,
+                    email=f"{username}@example.com",
+                    full_name=full_name,
+                    hashed_password=hash_password(password),
+                    role=role.value,
+                )
+                session.add(user)
+            users[username] = user
+
+        await session.flush()
+        owner_id = users["demo_owner"].id
+
+        pet = await session.scalar(
+            select(Pet).where(Pet.owner_id == owner_id, Pet.name == "Шарик").limit(1)
+        )
+        if pet is None:
+            session.add(
+                Pet(owner_id=owner_id, name="Шарик", type="Собака",
+                    age=2, status=PetStatus.DRAFT.value)
             )
-            sitter = User(
-                email="sitter@example.com",
-                hashed_password="password_hash_456",
-                full_name="Анна Петрова",
-                phone="+79994445566",
-                is_sitter=True
+
+        title = "Как подготовить собаку к передержке"
+        article = await session.scalar(
+            select(Article).where(Article.author_id == owner_id, Article.title == title).limit(1)
+        )
+        if article is None:
+            article = Article(
+                author_id=owner_id,
+                title=title,
+                content="Подготовьте корм, игрушки и ветпаспорт.",
             )
-            session.add_all([owner, sitter])
-            await session.flush()
+            session.add(article)
 
-            pet1 = Pet(
-                owner_id=owner.id,
-                name="Шарик",
-                type="Собака",
-                breed="Корги",
-                age=2,
-                description="Очень дружелюбный пес. Любит педигри."
-            )
-            session.add(booking := Booking(
-                user_id=owner.id,
-                pet_id=1,
-                start_date=datetime.now() + timedelta(days=2),
-                end_date=datetime.now() + timedelta(days=7),
-                status="confirmed",
-                total_price=5000
-            ))
-            session.add(pet1)
-            await session.flush()
+        await session.flush()
+        article_id = article.id
 
-            booking.pet_id = pet1.id
-
-        print("База данных успешно наполнена тестовыми записями!")
+    logger.info("Демо-данные готовы. ID статьи: %s", article_id)
 
 
 if __name__ == "__main__":
+    logging.basicConfig(level=logging.INFO, format="%(message)s")
     asyncio.run(seed())

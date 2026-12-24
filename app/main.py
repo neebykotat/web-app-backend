@@ -5,7 +5,7 @@ from contextlib import asynccontextmanager, suppress
 from fastapi import FastAPI, Depends, HTTPException, status, BackgroundTasks, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.security import OAuth2PasswordBearer, OAuth2PasswordRequestForm
-from fastapi.responses import Response
+from fastapi.responses import Response, PlainTextResponse
 from dotenv import load_dotenv
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -27,6 +27,7 @@ from app.exceptions import (
     PublishedPetEditError,
     PublishedPetDeleteError,
 )
+from app.openapi_docs import install_openapi_docs
 from app.auth import hash_password, SECRET_KEY, ALGORITHM, verify_password, create_access_token, create_refresh_token, ACCESS_TOKEN_EXPIRE_MINUTES
 from app import background_tasks as tasks
 from models import User, Pet, Tag, UserRole, Article, ArticleComment
@@ -85,9 +86,8 @@ async def get_current_user(token: str = Depends(oauth2_scheme), db: AsyncSession
     )
     try:
         payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
-        username: str = payload.get("sub")
-        token_role: str | None = payload.get("role")
-        if username is None:
+        username = payload.get("sub")
+        if not isinstance(username, str) or not username or payload.get("type") == "refresh":
             raise credentials_exception
     except JWTError:
         raise credentials_exception
@@ -97,8 +97,6 @@ async def get_current_user(token: str = Depends(oauth2_scheme), db: AsyncSession
     if user is None:
         raise credentials_exception
 
-    if token_role:
-        user.role = token_role
     return user
 
 def require_role(*allowed_roles: str):
@@ -261,7 +259,7 @@ async def publish_pet(
 ):
     """Публикация анкеты питомца (перевод из черновика в опубликовано и установка published_at)"""
     try:
-        is_admin = getattr(current_user, "is_admin", False)
+        is_admin = current_user.role == UserRole.ADMIN.value
         return await service.publish_pet(pet_id, user_id=current_user.id, is_admin=is_admin)
     except PetNotFoundError as e:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=e.message)
@@ -277,7 +275,7 @@ async def update_pet(
         service=Depends(pet_service_factory)
 ):
     try:
-        is_admin = getattr(current_user, "is_admin", False)
+        is_admin = current_user.role == UserRole.ADMIN.value
         return await service.update_pet(pet_id, pet_data, user_id=current_user.id, is_admin=is_admin)
     except PetNotFoundError as e:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=e.message)
@@ -292,7 +290,7 @@ async def partial_update_pet(
         service=Depends(pet_service_factory)
 ):
     try:
-        is_admin = getattr(current_user, "is_admin", False)
+        is_admin = current_user.role == UserRole.ADMIN.value
         return await service.partial_update_pet(pet_id, pet_data, user_id=current_user.id, is_admin=is_admin)
     except PetNotFoundError as e:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=e.message)
@@ -661,7 +659,8 @@ def read_report_status(task_id: str, request: Request):
 
 @app.get(
     "/report/{task_id}/download",
-    tags=["Reports"]
+    response_class=PlainTextResponse,
+    tags=["Reports"],
 )
 def download_report(task_id: str):
     """Скачивание готового отчёта"""
@@ -727,3 +726,5 @@ async def create_article_comment(
         )
 
     return comment
+
+install_openapi_docs(app)

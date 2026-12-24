@@ -7,8 +7,6 @@ services:
       POSTGRES_USER: ${DB_USER:-postgres}
       POSTGRES_PASSWORD: ${DB_PASSWORD:-postgres}
       POSTGRES_DB: ${DB_NAME:-fluffyhost_db}
-    ports:
-      - "5432:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
@@ -34,7 +32,7 @@ services:
       DB_HOST: db
       DB_PORT: 5432
     volumes:
-      - .:/app
+      - reports_data:/app/reports
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/status')"]
       interval: 15s
@@ -44,3 +42,4 @@ services:
 
 volumes:
   postgres_data:
+  reports_data:
