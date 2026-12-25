@@ -89,3 +89,10 @@ python -m pytest --cov-fail-under=70
 ```
 
 Для базы в Compose вместо локального `python seed.py` используйте `docker compose exec -e DEMO_PASSWORD api python seed.py`. Пароль передаётся из переменной текущего терминала. Демо-учётные записи предназначены для закрытой учебной базы.
+
+## Облачный API
+
+[![Доступность FluffyHost API](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fweb-app-backend-production-e44d829f.up.railway.app%2Fstatus&query=%24.status&label=Railway%20API&color=2ea44f)](https://web-app-backend-production-e44d829f.up.railway.app/docs)
+
+- [Рабочий API](https://web-app-backend-production-e44d829f.up.railway.app/)
+- [Swagger UI](https://web-app-backend-production-e44d829f.up.railway.app/docs)

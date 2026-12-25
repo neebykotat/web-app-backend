@@ -49,7 +49,7 @@ async def lifespan(app: FastAPI):
 app = FastAPI(
     title=os.getenv("APP_NAME", "FluffyHost API"),
     description="Автоматизированная веб-платформа индивидуальной передержки домашних животных на основе услуг догситтеров",
-    version="0.2.0",
+    version="0.2.1",
     lifespan=lifespan
 )
 
